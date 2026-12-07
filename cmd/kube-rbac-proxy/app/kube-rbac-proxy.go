@@ -61,7 +61,6 @@ import (
 	"github.com/brancz/kube-rbac-proxy/pkg/authn"
 	"github.com/brancz/kube-rbac-proxy/pkg/authz"
 	"github.com/brancz/kube-rbac-proxy/pkg/filters"
-	"github.com/brancz/kube-rbac-proxy/pkg/hardcodedauthorizer"
 	"github.com/brancz/kube-rbac-proxy/pkg/proxy"
 	rbac_proxy_tls "github.com/brancz/kube-rbac-proxy/pkg/tls"
 )
@@ -363,14 +362,13 @@ func Run(cfg *completedProxyRunOptions) error {
 		return fmt.Errorf("failed to create static authorizer: %w", err)
 	}
 
-	authorizer := union.New(
-		// prefix the authorizer with the permissions for metrics scraping which are well known.
-		// openshift RBAC policy will always allow this user to read metrics.
-		// TODO: remove this, once CMO lands static authorizer configuration.
-		hardcodedauthorizer.NewHardCodedMetricsAuthorizer(),
-		staticAuthorizer,
-		sarAuthorizer,
+	authorizer, err := union.New(
+		union.NamedAuthorizer{AuthorizerName: "static", Authorizer: staticAuthorizer},
+		union.NamedAuthorizer{AuthorizerName: "sar", Authorizer: sarAuthorizer},
 	)
+	if err != nil {
+		return fmt.Errorf("failed to create union authorizer: %w", err)
+	}
 
 	upstreamTransport, err := initTransport(cfg.upstreamCABundle, cfg.tls.UpstreamClientCertFile, cfg.tls.UpstreamClientKeyFile, cfg.upstreamTimeout)
 	if err != nil {
@@ -414,6 +412,7 @@ func Run(cfg *completedProxyRunOptions) error {
 	protectedHandler := buildProtectedHandler(proxy.ServeHTTP, cfg.auth, authenticator, authorizer, cfg.authTimeout, auditLogger)
 
 	handler := buildRequestHandler(proxy.ServeHTTP, protectedHandler, cfg.allowPaths, cfg.ignorePaths)
+	handler = filters.StripIdentityHeaders(cfg.auth.Authentication.Header, handler)
 	handler = withRequestTimeouts(handler, cfg.upstreamTimeout, cfg.authTimeout)
 
 	mux := http.NewServeMux()
